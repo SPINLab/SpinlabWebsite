@@ -30,6 +30,8 @@ from urllib.parse import unquote
 import markdown
 import yaml
 
+from tools.issue_to_thesis import plain, surname_of
+
 SITE_URL = "https://spinlab.vu.nl"
 SITE_NAME = "SPINlab"
 CONTENT_DIR = "content"
@@ -413,7 +415,8 @@ def home_theses_html():
 def thesis_page_head(thesis):
     # Google Scholar reads these tags, which is how a thesis can be found outside this site
     day = str(thesis.get("date") or thesis.get("year") or "").replace("-", "/")
-    tags = {"citation_title": thesis["title"], "citation_author": thesis.get("author", ""), "citation_publication_date": day,
+    author = "; ".join(f"{surname}, {given}" if given else surname for surname, given in thesis_author_parts(thesis))
+    tags = {"citation_title": thesis["title"], "citation_author": author, "citation_publication_date": day,
             "citation_dissertation_institution": thesis_institution(thesis), "citation_pdf_url": SITE_URL + thesis["file"]}
     return "".join(f'<meta name="{name}" content="{html.escape(str(value))}">\n' for name, value in tags.items() if value)
 
@@ -423,6 +426,35 @@ def thesis_institution(thesis):
         if name in str(thesis.get("degree", "")):
             return name
     return "Amsterdam University College" if thesis.get("programme") == "auc" else "Vrije Universiteit Amsterdam"
+
+
+def initials(given):
+    # "Gianlorenzo" -> "G.", "J.E.C." -> "J. E. C.", "Hung-Chih (William)" -> "H.-C."
+    given = re.sub(r"\(.*?\)", "", given)
+    return " ".join("-".join(p[0].upper() + "." for p in word.split("-") if p) for word in re.split(r"[\s.]+", given) if word)
+
+
+def thesis_author_parts(thesis):
+    # (surname, given names) of each author. The list has "Gianlorenzo Gual Suarez" as well as "Krasniqi, A."
+    # and "Bruggen, van, E."; the slug starts with the surname as it was chosen when the page was made,
+    # which settles names like Gual Suarez that do not end in a single surname.
+    author = re.sub(r",(?=\S)", ", ", str(thesis.get("author", "")).strip())
+    prefix = re.match(r"(.+?)-\d{4}-", thesis.get("slug", "") + "-0000-")[1]
+    if "," not in author:
+        words = author.split()
+        start = next((i for i in range(len(words)) if plain(" ".join(words[i:])) == prefix), None)
+        if start is None:
+            start = len(words) - len(surname_of(author).split())
+        return [(" ".join(words[start:]), " ".join(words[:start]))]
+    parts = [p.strip() for p in author.split(",")]
+    if len(parts) > 2 and parts[1].lower().split()[0] not in ("van", "de", "der", "von"):
+        return [(parts[i], parts[i + 1] if i + 1 < len(parts) else "") for i in range(0, len(parts), 2)]
+    return [(surname_of(author), parts[-1])]
+
+
+def thesis_citation(thesis):
+    names = [f"{surname}, {initials(given)}" if given else surname for surname, given in thesis_author_parts(thesis)]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + ", & " + names[-1]
 
 
 def thesis_body(thesis, programmes):
@@ -439,7 +471,8 @@ def thesis_body(thesis, programmes):
     annexes = "".join(f'<p><a href="{html.escape(a["file"])}">{html.escape(str(a["label"]))}</a></p>' for a in thesis.get("attachments", []))
     return (f'<dl class="facts">{facts}</dl>{note}'
             f'<p><a class="btn btn-blue" href="{html.escape(thesis["file"])}">Read the thesis (pdf, {size:.1f} MB)</a></p>{annexes}'
-            f'<h2>How to cite</h2><p>{html.escape(str(thesis.get("author", "")))} ({year}). {html.escape(str(thesis["title"]))}. {html.escape(place)}.</p>'
+            f'<h2>How to cite</h2><p>{html.escape(thesis_citation(thesis))} ({year}). <i>{html.escape(str(thesis["title"]))}</i> '
+            f'[{html.escape(place)}]. {SITE_URL}{thesis_url(thesis)}</p>'
             '<p class="updated">Are you the author, and would you like this page changed or removed? <a href="/contact/">Contact us</a>.</p>')
 
 
