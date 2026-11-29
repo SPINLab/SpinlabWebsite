@@ -3,14 +3,15 @@
     python build.py            # build
     python build.py --serve    # build and serve on port 8000
     python build.py --check    # build and fail on internal links that lead nowhere
-    python build.py --preview spinlab --check   # a preview for a subfolder of another site, in _preview/
+    python build.py --preview SpinlabWebsite --check   # the same site in a subfolder, in _preview/
 
-A preview shows the site before the server is ready. It carries a notice and stays out of search
-engines, and it leaves the documents out: their links open the copies on the current site.
+A preview shows the site at another address before spinlab.vu.nl points to it, such as the address
+GitHub Pages gives a repository (https://<owner>.github.io/SpinlabWebsite/). It carries a notice and
+stays out of search engines.
 
 Every markdown file becomes a directory with an index.html, so urls stay clean. The people, the
 recent publications and the redirects come from data/. Nothing runs on the server: what ends up in
-_site/ is plain html, css and a few files.
+_site/ is plain html, css, a few scripts and the documents, which GitHub Pages serves as they are.
 """
 import argparse
 import glob
@@ -29,19 +30,18 @@ from urllib.parse import unquote
 import markdown
 import yaml
 
-from tools.documents import IMAGE_EXTENSIONS, is_document, load_list
-
 SITE_URL = "https://spinlab.vu.nl"
 SITE_NAME = "SPINlab"
 CONTENT_DIR = "content"
 ASSETS_DIR = "assets"
-STATIC_DIR = "static"  # copied to the site root unchanged. In git it only holds pictures; the documents are on the server
+STATIC_DIR = "static"  # copied to the site root unchanged: the pictures and the documents
+SITE_WARN_MB = 800  # GitHub Pages refuses a site over 1 GB
+FILE_WARN_MB = 50   # and git a file over 100 MB
 DATA_DIR = "data"
 OUT_DIR = "_site"
-BASE = ""  # the subfolder of a preview, for example /spinlab; empty for the real site
-CURRENT_SITE_UPLOADS = "https://spinlab.vu.nl/wp-content/uploads/"
+BASE = ""  # the subfolder of a preview, for example /SpinlabWebsite; empty for the real site
 PREVIEW_NOTE = ('<div class="preview-note">Preview of the new SPINlab website. The current site is still at '
-                '<a href="https://spinlab.vu.nl/">spinlab.vu.nl</a>, and documents open from there.</div>')
+                '<a href="https://spinlab.vu.nl/">spinlab.vu.nl</a>.</div>')
 
 HOME_NEWS = 4
 HOME_PUBLICATIONS = 5
@@ -429,7 +429,8 @@ def thesis_body(thesis, programmes):
     rows = [("Author", thesis.get("author")), ("Degree", thesis.get("degree")), ("Programme", programmes.get(thesis["programme"])),
             ("Graded" if thesis.get("date") else "Year", thesis_when(thesis)), ("Supervisor", thesis.get("supervisor"))]
     facts = "".join(f"<dt>{name}</dt><dd>{html.escape(str(value))}</dd>" for name, value in rows if value)
-    size = DOCUMENTS[thesis["file"]]["bytes"] / 1e6 if thesis["file"] in DOCUMENTS else 0
+    pdf = STATIC_DIR + thesis["file"]
+    size = os.path.getsize(pdf) / 1e6 if os.path.isfile(pdf) else 0
     institution = thesis_institution(thesis)
     degree = str(thesis.get("degree", ""))
     place = degree if institution in degree else f"{degree}, {institution}"
@@ -578,30 +579,7 @@ def render(page, pages, css_name):
                 **extra)
 
 
-def old_document_addresses():
-    # new document path -> its name on the current site, which is where a preview sends people
-    files = yaml.safe_load(open(f"{DATA_DIR}/redirects.yaml", encoding="utf-8")).get("files") or {}
-    return {new: old.replace("/wp-content/uploads/", "", 1) for old, new in files.items() if new.startswith("/files/")}
-
-
-OLD_DOCUMENTS = {}
-DOCUMENTS = load_list()
-
-
-def stays_in_preview(path):
-    # pictures, and a thesis that is not on the current site, so there is nowhere else to send people
-    return path.lower().endswith(IMAGE_EXTENSIONS) or (path.startswith("theses/") and "/files/" + path not in OLD_DOCUMENTS)
-
-
 def as_preview(text):
-    def document(match):
-        path = match.group(1)
-        if stays_in_preview(path):
-            return match.group(0)
-        old = OLD_DOCUMENTS.get("/files/" + path, path)
-        return f'href="{CURRENT_SITE_UPLOADS}{old}"'
-
-    text = re.sub(r'href="/files/([^"]+)"', document, text)
     text = re.sub(r'\b(href|src)="/(?!/)', lambda m: f'{m.group(1)}="{BASE}/', text)
     text = re.sub(r'<link rel="canonical"[^>]*>\n?', "", text)
     text = text.replace("<head>", '<head>\n<meta name="robots" content="noindex">', 1)
@@ -629,98 +607,55 @@ def theme_pages(pages, css_name):
     return used
 
 
-def write_preview_htaccess():
-    # Sits in the subfolder of the other site and overrides its security policy, which does not
-    # allow the embedded videos. Nothing else of the other site changes.
-    lines = [
-        f"ErrorDocument 404 {BASE}/404.html",
-        "<IfModule mod_headers.c>",
-        '  Header always set X-Robots-Tag "noindex"',
-        '  Header always set Content-Security-Policy "default-src \'self\'; script-src \'self\'; '
-        "style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; "
-        "frame-src https://www.youtube-nocookie.com https://player.vimeo.com; "
-        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'\"",
-        "</IfModule>",
-    ]
-    open(f"{OUT_DIR}/.htaccess", "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
-
-
 def copy_static():
-    if not os.path.isdir(STATIC_DIR):
-        return
-    if not BASE:
+    if os.path.isdir(STATIC_DIR):
         shutil.copytree(STATIC_DIR, OUT_DIR, dirs_exist_ok=True)
-        return
-    # a preview only takes what stays in it; other documents stay where they are on the current site
-    for dir_path, _, file_names in os.walk(STATIC_DIR):
-        for name in file_names:
-            relative = os.path.relpath(os.path.join(dir_path, name), STATIC_DIR)
-            if stays_in_preview(relative.replace(os.sep, "/").removeprefix("files/")):
-                target = os.path.join(OUT_DIR, relative)
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                shutil.copy(os.path.join(dir_path, name), target)
+
+
+OLD_ADDRESSES_JS = """// Sends an old address of the WordPress site on to where the page or document is now.
+// Written by build.py from data/redirects.yaml; the 404 page runs it, because GitHub Pages has no
+// server-side redirects for files.
+(function () {
+  var base = %(base)s, moved = %(moved)s;
+  var path = location.pathname;
+  if (base && path.indexOf(base + "/") === 0) path = path.slice(base.length);
+  try { path = decodeURIComponent(path); } catch (e) {}
+  var to = moved[path];
+  if (!to && path.indexOf("/wp-content/uploads/") === 0) to = "/files/" + path.slice("/wp-content/uploads/".length);
+  if (!to && /^\\/wp-(admin|login|signup|cron|trackback)/.test(path)) to = "/";
+  if (to) location.replace(/^https?:/.test(to) ? to : base + to);
+})();
+"""
 
 
 def write_redirects(pages):
-    # A moved page gets a small html page at its old address, which works on any webserver.
-    # A file cannot do that, so old file addresses are handled in .htaccess.
+    # A moved page gets a small html page at its old address. A document cannot do that, so the
+    # 404 page sends an old document address on with a script: that works in a browser, though a
+    # search engine sees a 404 rather than a redirect.
     redirects = yaml.safe_load(open(f"{DATA_DIR}/redirects.yaml", encoding="utf-8"))
     taken = {page["url"] for page in pages.values()}
     for old, new in (redirects.get("pages") or {}).items():
         if old in taken:
             continue
         target = html.escape(new)
-        canonical = target if new.startswith("http") else SITE_URL + target
+        external = new.startswith("http")
+        canonical = target if external else SITE_URL + target
+        refresh = target if external else BASE + target   # write_out puts BASE before the href, not before this one
         write_out(old, f'<!doctype html><meta charset="utf-8"><title>Moved</title><meta name="robots" content="noindex">'
-                       f'<link rel="canonical" href="{canonical}"><meta http-equiv="refresh" content="0; url={target}">'
+                       f'<link rel="canonical" href="{canonical}"><meta http-equiv="refresh" content="0; url={refresh}">'
                        f'<p>This page has moved to <a href="{target}">{target}</a>.</p>\n')
-    lines = [
-        "# Generated by build.py - do not edit on the server, edit build.py instead.",
-        "",
-        "DirectoryIndex index.html",
-        "ErrorDocument 404 /404.html",
-        "",
-        "# the old host name, should it point here as well",
-        "RewriteEngine On",
-        "RewriteCond %{HTTP_HOST} ^spinlab\\.labs\\.vu\\.nl$ [NC]",
-        "RewriteRule ^(.*)$ https://spinlab.vu.nl/$1 [R=301,L]",
-        "RewriteRule ^wp-(login|signup|cron|trackback)\\.php$ / [R=301,L]",
-        "RewriteRule ^wp-admin(/.*)?$ / [R=301,L]",
-        "",
-        "# documents that moved or that now live elsewhere, such as at a doi or in the research portal",
-    ]
-    for old, new in (redirects.get("files") or {}).items():
-        lines.append(f'Redirect 301 "{old}" "{new}"')
-    lines += [
-        "# every other old upload address: the same path under /files/",
-        "RedirectMatch 301 ^/wp-content/uploads/(.*)$ /files/$1",
-        "",
-        "<IfModule mod_headers.c>",
-        '  Header always set X-Content-Type-Options "nosniff"',
-        '  Header always set X-Frame-Options "SAMEORIGIN"',
-        '  Header always set Referrer-Policy "strict-origin-when-cross-origin"',
-        '  Header always set Content-Security-Policy "default-src \'self\'; script-src \'self\'; '
-        "style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; "
-        "frame-src https://www.youtube-nocookie.com https://player.vimeo.com; "
-        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'\"",
-        '  <FilesMatch "\\.(html|txt|xml|json)$">',
-        '    Header always set Cache-Control "no-cache"',
-        "  </FilesMatch>",
-        '  <FilesMatch "\\.(css|js|png|jpg|jpeg|gif|svg|ico|webp|woff2?)$">',
-        '    Header always set Cache-Control "public, max-age=3600, must-revalidate"',
-        "  </FilesMatch>",
-        "</IfModule>",
-    ]
-    open(f"{OUT_DIR}/.htaccess", "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
+    moved = redirects.get("files") or {}
+    open(f"{OUT_DIR}/assets/old-addresses.js", "w", encoding="utf-8", newline="\n").write(
+        OLD_ADDRESSES_JS % {"base": json.dumps(BASE), "moved": json.dumps(moved, ensure_ascii=False, separators=(",", ":"))})
+    not_found = f"{OUT_DIR}/404.html"
+    text = open(not_found, encoding="utf-8").read()
+    open(not_found, "w", encoding="utf-8").write(text.replace("</body>", f'<script src="{BASE}/assets/old-addresses.js"></script>\n</body>', 1))
 
 
 def close_folders():
-    # A folder without an index.html can be listed by the webserver, which the VU security team
-    # flagged on the old site. This closes them whatever the server is set to. A folder that holds
-    # only documents is not in the build, so it is made here to get its index.html on the server.
-    if not BASE:
-        for path in DOCUMENTS:
-            os.makedirs(OUT_DIR + posixpath.dirname(path), exist_ok=True)
+    # A folder without an index.html can be listed by some webservers, which the VU security team
+    # flagged on the old site. GitHub Pages does not list folders, but this keeps it so wherever
+    # the site is served.
     for dir_path, _, file_names in os.walk(f"{OUT_DIR}/files"):
         if "index.html" not in file_names:
             open(os.path.join(dir_path, "index.html"), "w", encoding="utf-8").write(
@@ -776,11 +711,7 @@ RELATIVE_RE = re.compile(r'\b(?:href|src)="(?![a-z]+:|/|#|\{)([^"#?]+)')
 
 
 def link_works(local):
-    # a document is on the server and not in the build, so here it counts when it is on the list.
-    # That goes for a machine that has the file as well, so a build here and on GitHub agree.
     path = unquote(local)
-    if is_document(path):
-        return path in DOCUMENTS
     target = os.path.join(OUT_DIR, path.lstrip("/").replace("/", os.sep))
     return os.path.isfile(target) or os.path.isfile(os.path.join(target, "index.html"))
 
@@ -802,6 +733,19 @@ def check_links():
     return not broken
 
 
+def check_size():
+    # Warns well before GitHub refuses the site or a file, so there is time to compress or move documents.
+    sizes = {os.path.relpath(os.path.join(folder, name), OUT_DIR).replace("\\", "/"): os.path.getsize(os.path.join(folder, name))
+             for folder, _, names in os.walk(OUT_DIR) for name in names}
+    for path, size in sorted(sizes.items()):
+        if size > FILE_WARN_MB * 1e6:
+            print(f"WARNING: {path} is {size / 1e6:.0f} MB, more than {FILE_WARN_MB}; compress it or link to where it lives")
+    total = sum(sizes.values()) / 1e6
+    if total > SITE_WARN_MB:
+        print(f"WARNING: the site is {total:.0f} MB, more than {SITE_WARN_MB} of the 1000 that GitHub Pages allows")
+    return total
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serve", action="store_true", help="serve the result on port 8000")
@@ -809,11 +753,10 @@ def main():
     parser.add_argument("--preview", metavar="FOLDER", help="build a preview for this subfolder, in _preview/")
     args = parser.parse_args()
 
-    global BASE, OUT_DIR, OLD_DOCUMENTS
+    global BASE, OUT_DIR
     if args.preview:
         BASE = "/" + args.preview.strip("/")
         OUT_DIR = "_preview" + BASE
-        OLD_DOCUMENTS = old_document_addresses()
 
     if os.path.isdir(OUT_DIR):
         shutil.rmtree(OUT_DIR)
@@ -831,17 +774,15 @@ def main():
     shutil.copy("theme/site.css", f"{OUT_DIR}/assets/{css_name}")
     copy_static()
 
-    if BASE:
-        write_preview_htaccess()
-    else:
-        write_redirects(pages)
+    write_redirects(pages)
+    if not BASE:
         write_sitemap(pages, thesis_urls)
     close_folders()
     write_feed(pages)
     write_search_index(pages)
     if not load_people().get("verified"):
         print("WARNING: data/people.yaml has not been checked yet: it is the list the old site showed in June 2026")
-    print(f"site written to {OUT_DIR}/")
+    print(f"site written to {OUT_DIR}/, {check_size():.0f} MB")
 
     if args.check and not check_links():
         sys.exit(1)

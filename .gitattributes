@@ -1,0 +1,3 @@
+# The documents and pictures are kept byte for byte: git takes some old pdfs for text and would otherwise
+# change their line endings on a machine that converts them.
+static/files/** binary

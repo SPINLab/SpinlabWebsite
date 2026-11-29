@@ -1,9 +1,9 @@
 """Adds a thesis from the text of a "Thesis" issue. Run by .github/workflows/thesis-from-issue.yml.
 
 Reads ISSUE_TITLE and ISSUE_BODY from the environment. The pdf dragged into the issue lives on GitHub;
-it is downloaded to static/files/theses/ and put on data/documents.yaml, and the workflow then uploads
-it to the web server, so the thesis does not depend on the issue. git ignores the pdf itself. The block
-goes into data/theses.yaml as text, so the instructions at the top of that file stay where they are.
+it is downloaded to static/files/theses/ and committed with the thesis, so the thesis does not depend
+on the issue. The block goes into data/theses.yaml as text, so the instructions at the top of that file
+stay where they are.
 """
 import os
 import re
@@ -11,8 +11,6 @@ import unicodedata
 import urllib.request
 
 import yaml
-
-from documents import add_to_list
 
 THESES = "data/theses.yaml"
 PARTICLES = {"van", "de", "der", "den", "het", "'t", "t", "ter", "te", "ten", "el", "von", "la", "le", "di", "da", "du", "dos", "del"}
@@ -104,7 +102,6 @@ def main():
 
     document = f"/files/theses/{slug}.pdf"
     download(links[0], f"static{document}", os.environ.get("GH_TOKEN"))
-    add_to_list(document)
 
     entry = {"author": author, "title": title, "degree": answers.get("Degree", "").strip(), "programme": programme, "date": date, "year": int(date[:4])}
     supervisor = answers.get("Supervisor", "").strip()
