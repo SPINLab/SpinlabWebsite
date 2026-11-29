@@ -26,14 +26,6 @@ programmes:
   gi-minor: National GI minor research assignment
   other: Other
 theses:
-- author: Test Student
-  title: Test of the Thesis form
-  degree: Test of the Thesis form, removed again right away
-  programme: other
-  date: '2026-11-29'
-  year: 2026
-  file: /files/theses/student-2026-test-of-the-thesis-form.pdf
-  slug: student-2026-test-of-the-thesis-form
 - author: Gianlorenzo Gual Suarez
   title: 'Evaluating the impact of land deregulation on Mediterranean olive groves in Jaén, Spain: From olives to informal urbanization'
   degree: MSc thesis STREEM
